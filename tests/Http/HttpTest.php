@@ -248,8 +248,8 @@ class HttpTest extends TestCase
 				$this->fail('Expected file:// to be refused');
 			}
 			catch (HttpException $e) {
+				$this->assertStringContainsString('protocol', strtolower($e->getMessage()));
 				$this->assertStringContainsString('file', strtolower($e->getMessage()));
-				$this->assertStringContainsString('not supported', strtolower($e->getMessage()));
 				$this->assertStringNotContainsString('must not be read', (string)$http->get_last_raw_response());
 			}
 		}
@@ -273,8 +273,8 @@ class HttpTest extends TestCase
 				$this->fail('Expected file:// download to be refused');
 			}
 			catch (HttpException $e) {
+				$this->assertStringContainsString('protocol', strtolower($e->getMessage()));
 				$this->assertStringContainsString('file', strtolower($e->getMessage()));
-				$this->assertStringContainsString('not supported', strtolower($e->getMessage()));
 				$this->assertStringNotContainsString('must not be copied', (string)@file_get_contents($destination));
 			}
 		}
