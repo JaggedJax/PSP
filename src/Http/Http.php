@@ -1295,7 +1295,6 @@ class Http
 		curl_exec($ch);
 		$error = curl_error($ch);
 		$http_status = curl_getinfo($ch, CURLINFO_HTTP_CODE);
-		curl_close($ch);
 		
 		fclose($fh);
 		

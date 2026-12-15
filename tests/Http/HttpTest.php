@@ -3,10 +3,31 @@
 namespace PSP\Tests\Http;
 
 use PSP\Http\Http;
+use PSP\Http\HttpException;
 use PHPUnit\Framework\TestCase;
 
 class HttpTest extends TestCase
 {
+	/**
+	 * Open a listening TCP socket on loopback so curl can establish a connection that the local guard can inspect
+	 * @return array{0: resource, 1: int}
+	 */
+	private function open_local_socket(): array
+	{
+		$server = stream_socket_server('tcp://127.0.0.1:0', $errno, $errstr);
+		if ($server === false) {
+			$this->fail("Unable to open local test socket: $errstr ($errno)");
+		}
+		$address = stream_socket_get_name($server, false);
+		if ($address === false) {
+			fclose($server);
+			$this->fail('Unable to determine local test socket address');
+		}
+		$parts = explode(':', $address);
+
+		return [$server, (int)end($parts)];
+	}
+
 	/**
 	 * Read the private oauth_refresh_params property - there's no public getter, and adding one
 	 * solely for this test isn't worth it when reflection does the job
@@ -139,5 +160,127 @@ class HttpTest extends TestCase
 
 		$http->set_protocols('http,https,ftp');
 		$this->assertSame('http,https,ftp', $property->getValue($http));
+	}
+
+	public function testLocalIpRequestIsBlockedByDefault(): void
+	{
+		[$server, $port] = $this->open_local_socket();
+
+		try {
+			$http = new Http("http://127.0.0.1:$port/");
+			$http->set_num_auto_retries(0);
+
+			try {
+				$http->get();
+				$this->fail('Expected the local request to be blocked');
+			}
+			catch (HttpException $e) {
+				$this->assertFalse($e->getRetry());
+				$this->assertStringContainsString('Blocked request to local address 127.0.0.1', $e->getMessage());
+			}
+		}
+		finally {
+			fclose($server);
+		}
+	}
+
+	public function testLocalIpDownloadIsBlockedAndRemovesPartialFile(): void
+	{
+		[$server, $port] = $this->open_local_socket();
+		$local_file = sys_get_temp_dir() . '/psp_http_test_' . bin2hex(random_bytes(8));
+
+		try {
+			try {
+				Http::download_file("http://127.0.0.1:$port/", $local_file, num_retries: 0);
+				$this->fail('Expected the local download to be blocked');
+			}
+			catch (HttpException $e) {
+				$this->assertFalse($e->getRetry());
+				$this->assertStringContainsString('Blocked download from local address 127.0.0.1', $e->getMessage());
+				$this->assertFileDoesNotExist($local_file);
+			}
+		}
+		finally {
+			@unlink($local_file);
+			fclose($server);
+		}
+	}
+
+	public function testLocalIpRequestCanBeAllowedExplicitly(): void
+	{
+		[$server, $port] = $this->open_local_socket();
+
+		try {
+			$http = new Http(
+				"http://127.0.0.1:$port/",
+				global_curl_params: [CURLOPT_TIMEOUT_MS => 200, CURLOPT_CONNECTTIMEOUT_MS => 200],
+				allow_local: true
+			);
+			$http->set_num_auto_retries(0);
+
+			try {
+				$http->get();
+				$this->fail('Expected the test server to time out without responding');
+			}
+			catch (HttpException $e) {
+				$this->assertStringNotContainsString('Blocked request to local address', $e->getMessage());
+			}
+		}
+		finally {
+			fclose($server);
+		}
+	}
+
+	public function testHttpRefusesFileProtocolByDefault(): void
+	{
+		$source = tempnam(sys_get_temp_dir(), 'psp_http_source_');
+		if ($source === false) {
+			$this->fail('Unable to create temporary file');
+		}
+		file_put_contents($source, '{"secret":"must not be read"}');
+
+		try {
+			$http = new Http('file://' . $source);
+			$http->set_num_auto_retries(0);
+
+			try {
+				$http->get();
+				$this->fail('Expected file:// to be refused');
+			}
+			catch (HttpException $e) {
+				$this->assertStringContainsString('file', strtolower($e->getMessage()));
+				$this->assertStringContainsString('not supported', strtolower($e->getMessage()));
+				$this->assertStringNotContainsString('must not be read', (string)$http->get_last_raw_response());
+			}
+		}
+		finally {
+			@unlink($source);
+		}
+	}
+
+	public function testDownloadFileRefusesFileProtocolByDefault(): void
+	{
+		$source = tempnam(sys_get_temp_dir(), 'psp_http_source_');
+		if ($source === false) {
+			$this->fail('Unable to create temporary file');
+		}
+		file_put_contents($source, 'must not be copied');
+		$destination = sys_get_temp_dir() . '/psp_http_destination_' . bin2hex(random_bytes(8));
+
+		try {
+			try {
+				Http::download_file('file://' . $source, $destination, num_retries: 0);
+				$this->fail('Expected file:// download to be refused');
+			}
+			catch (HttpException $e) {
+				$this->assertStringContainsString('file', strtolower($e->getMessage()));
+				$this->assertStringContainsString('not supported', strtolower($e->getMessage()));
+				$this->assertStringNotContainsString('must not be copied', (string)@file_get_contents($destination));
+			}
+		}
+		finally {
+			@unlink($destination);
+			@unlink($source);
+		}
 	}
 }
