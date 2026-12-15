@@ -70,6 +70,8 @@ $http->set_allow_local(true);
 Http::download_file($url, $path, allow_local: true);
 ```
 
+Only `http` and `https` URLs are allowed, including on redirects, so `file://`, `gopher://`, `dict://` and `ftp://` are refused. To allow more, call `$http->set_protocols('http,https,ftp')` or pass `protocols:` to `Http::download_file()`.
+
 Limits: curl calls the guard once it has opened the connection, so the request is stopped before any data is sent, but a TCP connect to an internal port can still happen and its timing may leak. With a proxy (`CURLOPT_PROXY`, `http_proxy`) curl connects to the proxy's IP, so the guard doesn't see the target. Validate user-supplied hostnames separately if either matters.
 
 Only enable this for URLs you control. Never for URLs derived from user input.

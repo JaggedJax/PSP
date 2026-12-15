@@ -87,6 +87,9 @@ class Http
 	
 	/** When false (default), connections to loopback, private, link-local and reserved IPs are refused (SSRF protection) */
 	private bool $allow_local = false;
+	/** Default URL schemes curl may use, for the first request and redirects. Stops file://, gopher://, dict:// etc */
+	public const string DEFAULT_PROTOCOLS = 'http,https';
+	private string $protocols = self::DEFAULT_PROTOCOLS;
 	private ?string $blocked_ip = null; // Set by the connection guard when it refuses an address
 	
 	/**
@@ -107,6 +110,7 @@ class Http
 	 * @param Log $log
 	 * @param array $global_curl_params Array of curl params to set. DO NOT PASS IN CURLOPT_HTTPHEADER! Key value pair eg: array(CURLOPT_XXXX => array('Content-Type: application/json'))
 	 * @param boolean $json When true, calls will expect an array to convert to JSON. When false, calls will expect a SimpleXML object
+	 * Only http and https URLs are allowed by default (no file://, gopher:// etc). See set_protocols()
 	 * @param boolean $allow_local SSRF protection. By default connections to local/private/reserved IPs (127.0.0.0/8, 10/8, 192.168/16, 169.254/16, ::1, fc00::/7 etc) are refused, including after DNS resolution and redirects. Pass true to allow them
 	 */
 	public function __construct(string $base_url, ?Log $log = null, array $global_curl_params = [], bool $json = true, bool $allow_local = false)
@@ -284,6 +288,17 @@ class Http
 	public function set_allow_local(bool $allow_local): void
 	{
 		$this->allow_local = $allow_local;
+	}
+	
+	/**
+	 * Change which URL schemes curl may use, including for redirects. Default is http and https only.
+	 * @param string $protocols Comma separated curl protocol names, eg 'http,https,ftp'
+	 */
+	public function set_protocols(string $protocols): void
+	{
+		$this->protocols = $protocols;
+		curl_setopt($this->ch, CURLOPT_PROTOCOLS_STR, $protocols);
+		curl_setopt($this->ch, CURLOPT_REDIR_PROTOCOLS_STR, $protocols);
 	}
 	
 	/**
@@ -889,6 +904,8 @@ class Http
 		}
 		$this->current_url = null;
 		$this->ch = curl_init();
+		curl_setopt($this->ch, CURLOPT_PROTOCOLS_STR, $this->protocols);
+		curl_setopt($this->ch, CURLOPT_REDIR_PROTOCOLS_STR, $this->protocols);
 		self::install_local_guard(
 			$this->ch,
 			fn () => $this->allow_local,
@@ -1245,10 +1262,11 @@ class Http
 	 * @param array $headers Optional headers to pass
 	 * @param int $num_retries Number of times to re-attempt on failure
 	 * @param bool $allow_local Allow downloading from local/private/reserved IPs. Refused by default to prevent SSRF
+	 * @param string $protocols Comma separated curl protocols allowed, including for redirects. Default http and https only
 	 * @throws HttpException
 	 * @return void
 	 */
-	public static function download_file(string $url, string $local_file, array $headers = [], int $num_retries = 1, bool $allow_local = false): void
+	public static function download_file(string $url, string $local_file, array $headers = [], int $num_retries = 1, bool $allow_local = false, string $protocols = self::DEFAULT_PROTOCOLS): void
 	{
 		// Open local file
 		$fh = fopen($local_file, 'w+');
@@ -1258,6 +1276,8 @@ class Http
 		
 		// Set remote URL
 		$ch = curl_init($url);
+		curl_setopt($ch, CURLOPT_PROTOCOLS_STR, $protocols);
+		curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS_STR, $protocols);
 		$blocked_ip = null;
 		self::install_local_guard($ch, fn () => $allow_local, function (string $ip) use (&$blocked_ip) { $blocked_ip = $ip; });
 		// Ensure a long curl timeout for large files
@@ -1285,7 +1305,7 @@ class Http
 			$num_retries--;
 			if ($num_retries >= 0) {
 				delay(10);
-				self::download_file($url, $local_file, $headers, $num_retries, $allow_local);
+				self::download_file($url, $local_file, $headers, $num_retries, $allow_local, $protocols);
 				return;
 			}
 			else {
@@ -1301,7 +1321,7 @@ class Http
 			Log::warning("EMPTY FILE ($http_status): $url");
 			if ($num_retries >= 0) {
 				delay(10);
-				self::download_file($url, $local_file, $headers, $num_retries, $allow_local);
+				self::download_file($url, $local_file, $headers, $num_retries, $allow_local, $protocols);
 				return;
 			}
 		}

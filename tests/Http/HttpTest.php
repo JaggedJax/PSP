@@ -129,4 +129,15 @@ class HttpTest extends TestCase
 		$http->set_allow_local(true);
 		$this->assertTrue($property->getValue($http));
 	}
+
+	public function testOnlyHttpProtocolsAreAllowedByDefault(): void
+	{
+		$property = new \ReflectionProperty(Http::class, 'protocols');
+		$http = new Http('https://example.com');
+
+		$this->assertSame('http,https', $property->getValue($http));
+
+		$http->set_protocols('http,https,ftp');
+		$this->assertSame('http,https,ftp', $property->getValue($http));
+	}
 }
