@@ -1311,13 +1311,14 @@ class DB
 		}
 		foreach (explode(',', $order_by) as $clause) {
 			$parts = preg_split('/\s+/', trim($clause));
-			if (empty($parts) || !isset($parts[0]) || !self::is_safe_identifier($parts[0])) {
+			$parts = is_array($parts) ? $parts : [];
+			if (empty($parts) || !self::is_safe_identifier($parts[0])) {
 				return false;
 			}
 			if (count($parts) > 2) {
 				return false;
 			}
-			if (isset($parts[1]) && !in_array(strtoupper($parts[1]), ['ASC', 'DESC'], true)) {
+			if (count($parts) === 2 && !in_array(strtoupper($parts[1]), ['ASC', 'DESC'], true)) {
 				return false;
 			}
 		}

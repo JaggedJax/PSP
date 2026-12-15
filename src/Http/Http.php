@@ -787,7 +787,7 @@ class Http
 		
 		// Form-urlencoded bodies
 		parse_str($data, $form);
-		if (!empty($form) && is_array($form) && self::array_has_redacted_fields($form, $secret_fields)) {
+		if (!empty($form) && self::array_has_redacted_fields($form, $secret_fields)) {
 			return http_build_query(self::redact_array_fields($form, $secret_fields));
 		}
 		
@@ -807,9 +807,9 @@ class Http
 	
 	/**
 	 * Recursively replace values of secret fields in an array with **REMOVED**
-	 * @param array $data
+	 * @param array<array-key, mixed> $data
 	 * @param string[] $secret_fields Lowercase field names
-	 * @return array
+	 * @return array<array-key, mixed>
 	 */
 	private static function redact_array_fields(array $data, array $secret_fields): array
 	{
@@ -826,7 +826,7 @@ class Http
 	
 	/**
 	 * Does any (possibly nested) key in this array need redacting?
-	 * @param array $data
+	 * @param array<array-key, mixed> $data
 	 * @param string[] $secret_fields Lowercase field names
 	 * @return bool
 	 */
