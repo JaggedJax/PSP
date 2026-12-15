@@ -81,16 +81,20 @@ class History
 			return null;
 		}
 
+		$sensitive_field = preg_match('/(password|passwd|secret|token|api[_-]?key|authorization|cookie)/i', $field_changed) === 1;
+		if ($sensitive_field) {
+			$old_val = $old_val === null ? null : '*REDACTED*';
+			$new_val = $new_val === null ? null : '*REDACTED*';
+		}
+		else {
+			$old_val = self::redact_sensitive_array_values($old_val);
+			$new_val = self::redact_sensitive_array_values($new_val);
+		}
+
 		if (is_array($old_val)) {
-			if (isset($old_val['password'])) {
-				$old_val['password'] = '*REDACTED*';
-			}
 			$old_val = json_encode($old_val);
 		}
 		if (is_array($new_val)) {
-			if (isset($new_val['password'])) {
-				$new_val['password'] = '*REDACTED*';
-			}
 			$new_val = json_encode($new_val);
 		}
 
@@ -104,6 +108,27 @@ class History
 			'changed_by' => (self::$changed_by_resolver !== null ? (self::$changed_by_resolver)() : null) ?? 0,
 			'log_ids' => LogTrail::pack($log_ids ?? LogTrail::ids()),
 		];
+	}
+
+	/**
+	 * Recursively replace password/token/secret values in history arrays with a redaction marker
+	 * @param mixed $value
+	 * @return mixed
+	 */
+	private static function redact_sensitive_array_values(mixed $value): mixed
+	{
+		if (!is_array($value)) {
+			return $value;
+		}
+		foreach ($value as $key => $item) {
+			if (is_string($key) && preg_match('/(password|passwd|secret|token|api[_-]?key|authorization|cookie)/i', $key) === 1) {
+				$value[$key] = '*REDACTED*';
+			}
+			else {
+				$value[$key] = self::redact_sensitive_array_values($item);
+			}
+		}
+		return $value;
 	}
 
 	/**

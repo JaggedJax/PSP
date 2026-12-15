@@ -186,7 +186,7 @@ $data = $http->get('protected/resource');
 
 ## Log Sanitization (`strip_credentials`)
 
-The `Authorization`, `Proxy-Authorization` and `Cookie` request headers are never logged (`Http::SECRET_HEADERS`). Add other secret fields to hide:
+The `Authorization`, `Proxy-Authorization`, `Cookie` and `Set-Cookie` headers are never logged (`Http::SECRET_HEADERS`). Add other secret fields to hide:
 
 ```php
 $http->strip_credentials(
@@ -196,7 +196,7 @@ $http->strip_credentials(
 );
 ```
 
-Header names match in any case. Matching header values are replaced with `**REMOVED**` and query string values with `__REMOVED__` in the log. Request body fields are not hidden yet.
+Header names match in any case. Matching header values are replaced with `**REMOVED**`, request/response body fields with `**REMOVED**`, and query string values with `__REMOVED__` in the log.
 
 ---
 

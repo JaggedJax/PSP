@@ -27,7 +27,12 @@ class Html
 	 */
 	public static function sanitize_html(?string $html): string
 	{
-		$html = strip_tags((string)$html, self::ALLOWED_TAGS);
+		$html = (string)$html;
+		// Leave plain text alone (so "2 < 3" is not mangled by strip_tags) when there is no HTML tag
+		if (trim($html) === '' || !str_contains($html, '<') || !preg_match('/<[a-z!\/]/i', $html)) {
+			return $html;
+		}
+		$html = strip_tags($html, self::ALLOWED_TAGS);
 		if (trim($html) === '' || !str_contains($html, '<')) {
 			return $html;
 		}
@@ -43,9 +48,21 @@ class Html
 			return '';
 		}
 
-		foreach ((new \DOMXPath($dom))->query('.//*', $root) as $element) {
+		$allowed_tags = array_map(static fn (string $tag) => trim($tag, '<>'), self::ALLOWED_TAGS);
+		// Remove comments and processing instructions that may survive parsing
+		foreach ((new \DOMXPath($dom))->query('.//comment() | .//processing-instruction()', $root) as $node) {
+			$node->parentNode?->removeChild($node);
+		}
+
+		foreach (iterator_to_array((new \DOMXPath($dom))->query('.//*', $root)) as $element) {
 			/** @var \DOMElement $element */
 			$tag = strtolower($element->tagName);
+			// Defense in depth: never keep an element that is not on the allow-list, even if it
+			// somehow survived strip_tags() (eg. via a malformed or nested tag bypass)
+			if (!in_array($tag, $allowed_tags, true)) {
+				$element->parentNode?->removeChild($element);
+				continue;
+			}
 			$allowed = array_merge(self::ALLOWED_ATTRIBUTES['*'], self::ALLOWED_ATTRIBUTES[$tag] ?? []);
 
 			foreach (iterator_to_array($element->attributes) as $attribute) {

@@ -501,6 +501,9 @@ abstract class DBTable
 	 */
 	public static function load_from(array $where, array|string $orderby = '', int|array|null $limit = null, int $load_rules = DBTable::LOAD_DEFAULT, ?array $raw_where = null): mixed
 	{
+		if (!DB::is_safe_order_by($orderby)) {
+			throw new \InvalidArgumentException('Invalid orderby clause for '.static::class);
+		}
 		// Filter $fields to only include keys that match DB column names
 		$search_fields = array_intersect_key($where, array_flip(static::list_db_columns()));
 		// No valid fields to search
@@ -801,7 +804,7 @@ abstract class DBTable
 	public static function get_query_cache_key(array $where, array|string $orderby = '', int|array|null $limit = null, int $load_rules = self::LOAD_DEFAULT, ?array $raw_where = null): string
 	{
 		$cacheable_load_rules = self::get_cacheable_load_rules($load_rules);
-		return 'dbautocache_' . static::$_table['name'] . '_hash' . hash('md4', serialize($where) . (is_string($orderby) ? $orderby : serialize($orderby)) . serialize($limit) . $cacheable_load_rules . serialize($raw_where));
+		return 'dbautocache_' . static::$_table['name'] . '_hash' . hash('sha256', serialize($where) . (is_string($orderby) ? $orderby : serialize($orderby)) . serialize($limit) . $cacheable_load_rules . serialize($raw_where));
 	}
 
 	/**

@@ -77,8 +77,8 @@ class Http
 	private $rate_limit_sleep = 30; // # seconds to sleep
 	private $rate_limit_http_code = [429]; // http codes to detect as over rate limit
 	
-	/** Request headers that are never logged, in lowercase. strip_credentials() adds to these */
-	public const array SECRET_HEADERS = ['authorization', 'proxy-authorization', 'cookie'];
+	/** Request/response headers that are never logged, in lowercase. strip_credentials() adds to these */
+	public const array SECRET_HEADERS = ['authorization', 'proxy-authorization', 'cookie', 'set-cookie'];
 
 	private $strip_credentials = ['header' => []]; // List of get, header, and body fields to strip out when logging, added to SECRET_HEADERS
 	
@@ -336,6 +336,21 @@ class Http
 			elseif ((ord($bin[0]) === 0xfe) && (ord($bin[1]) & 0xc0) !== 0) {
 				return true; // fe80::/10 link-local, fec0::/10 site-local
 			}
+			elseif (ord($bin[0]) === 0xff) {
+				return true; // ff00::/8 multicast
+			}
+			elseif (str_starts_with($bin, "\x01\x00\x00\x00\x00\x00\x00\x00")) {
+				return true; // 100::/64 discard-only
+			}
+			elseif (str_starts_with($bin, "\x20\x01\x0d\xb8")) {
+				return true; // 2001:db8::/32 documentation
+			}
+			elseif (str_starts_with($bin, "\x20\x01\x00\x02\x00\x00")) {
+				return true; // 2001:2::/48 benchmarking
+			}
+			elseif (str_starts_with($bin, "\x3f\xff") && (ord($bin[2]) & 0xf0) === 0x00) {
+				return true; // 3fff::/20 documentation
+			}
 			if ($embedded === null) {
 				return !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
 			}
@@ -346,10 +361,19 @@ class Http
 			return true;
 		}
 		$long = ip2long($ip);
-		// Not covered by the flags above: 100.64/10 carrier-grade NAT, 192.0.0.0/24 IETF protocol, 198.18/15 benchmarking
+		if ($long === false) {
+			return true;
+		}
+		// Not covered by the flags above: 100.64/10 carrier-grade NAT, 192.0.0.0/24 IETF protocol,
+		// 198.18/15 benchmarking, documentation ranges, 192.88.99.0/24 6to4 relay, and 224/4 multicast
 		return ($long & 0xFFC00000) === 0x64400000
 			|| ($long & 0xFFFFFF00) === 0xC0000000
-			|| ($long & 0xFFFE0000) === 0xC6120000;
+			|| ($long & 0xFFFE0000) === 0xC6120000
+			|| ($long & 0xFFFFFF00) === 0xC0000200
+			|| ($long & 0xFFFFFF00) === 0xC0586300
+			|| ($long & 0xFFFFFF00) === 0xC6336400
+			|| ($long & 0xFFFFFF00) === 0xCB007100
+			|| ($long & 0xF0000000) === 0xE0000000;
 	}
 	
 	/**
@@ -732,6 +756,94 @@ class Http
 	}
 	
 	/**
+	 * Redact configured secret fields from a request/response body before logging it
+	 * @param mixed $data Raw body (usually a JSON string)
+	 * @param string[] $fields Field names to hide, any case
+	 * @return mixed Body with matching fields replaced by **REMOVED**
+	 */
+	private static function redact_log_data(mixed $data, array $fields): mixed
+	{
+		if (!is_string($data) || $data === '' || empty($fields)) {
+			return $data;
+		}
+		$secret_fields = array_values(array_filter(array_map(
+			static fn ($field) => is_string($field) ? strtolower($field) : '',
+			$fields
+		), static fn ($field) => $field !== ''));
+		if (empty($secret_fields)) {
+			return $data;
+		}
+		
+		$decoded = json_decode($data, true);
+		if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+			// Preserve the original body verbatim when no configured field is present
+			if (!self::array_has_redacted_fields($decoded, $secret_fields)) {
+				return $data;
+			}
+			$redacted = self::redact_array_fields($decoded, $secret_fields);
+			$encoded = json_encode($redacted);
+			return $encoded !== false ? $encoded : '**REMOVED**';
+		}
+		
+		// Form-urlencoded bodies
+		parse_str($data, $form);
+		if (!empty($form) && self::array_has_redacted_fields($form, $secret_fields)) {
+			return http_build_query(self::redact_array_fields($form, $secret_fields));
+		}
+		
+		// XML bodies: hide the text content of matching element names
+		if (str_starts_with(ltrim($data), '<')) {
+			foreach ($secret_fields as $field) {
+				if (!preg_match('/^[A-Za-z_][A-Za-z0-9_.-]*$/', $field)) {
+					continue;
+				}
+				$quoted = preg_quote($field, '#');
+				$data = preg_replace('#(<' . $quoted . '\b[^>]*>).*?(</' . $quoted . '>)#is', '$1**REMOVED**$2', $data) ?? $data;
+			}
+		}
+		
+		return $data;
+	}
+	
+	/**
+	 * Recursively replace values of secret fields in an array with **REMOVED**
+	 * @param array<array-key, mixed> $data
+	 * @param string[] $secret_fields Lowercase field names
+	 * @return array<array-key, mixed>
+	 */
+	private static function redact_array_fields(array $data, array $secret_fields): array
+	{
+		foreach ($data as $key => $value) {
+			if (is_string($key) && in_array(strtolower($key), $secret_fields, true)) {
+				$data[$key] = '**REMOVED**';
+			}
+			elseif (is_array($value)) {
+				$data[$key] = self::redact_array_fields($value, $secret_fields);
+			}
+		}
+		return $data;
+	}
+	
+	/**
+	 * Does any (possibly nested) key in this array need redacting?
+	 * @param array<array-key, mixed> $data
+	 * @param string[] $secret_fields Lowercase field names
+	 * @return bool
+	 */
+	private static function array_has_redacted_fields(array $data, array $secret_fields): bool
+	{
+		foreach ($data as $key => $value) {
+			if (is_string($key) && in_array(strtolower($key), $secret_fields, true)) {
+				return true;
+			}
+			if (is_array($value) && self::array_has_redacted_fields($value, $secret_fields)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	
+	/**
 	 * Log the most recent call to the datalogger. Sets $this->last_datalogger_id.
 	 * Falls back to traditional log if Datalogger unavailable
 	 * @param HttpException|null $exception Any exception that was thrown
@@ -753,63 +865,66 @@ class Http
 		
 		// Format header as numerically indexed array for MongoDB
 		$response_headers = self::header_convert($this->response_headers);
+		$response_headers = self::strip_headers($response_headers, $this->strip_credentials['header'] ?? []);
 		
 		// Sanitize URL data before logging
-		$url = $this->current_url;
+		$url = (string)$this->current_url;
 		$url_modified = false;
-		if (!empty($this->strip_credentials['get'])) {
-			$parsed_url = @parse_url($this->current_url);
-			if (!empty($parsed_url['query'])) {
+		$get_fields = array_values(array_filter(array_map(
+			static fn ($field) => is_string($field) ? strtolower($field) : '',
+			$this->strip_credentials['get'] ?? []
+		), static fn ($field) => $field !== ''));
+		$parsed_url = @parse_url($url);
+		$query = is_array($parsed_url) ? ($parsed_url['query'] ?? '') : '';
+		if (is_array($parsed_url)) {
+			if (isset($parsed_url['user']) || isset($parsed_url['pass'])) {
+				$url_modified = true;
+			}
+			if (!empty($get_fields) && !empty($parsed_url['query'])) {
 				$url_params = [];
 				parse_str($parsed_url['query'], $url_params);
 				if (!empty($url_params)) {
-					foreach ($url_params as $key => $value) {
-						if (in_array($key, $this->strip_credentials['get'])) {
-							$url_params[$key] = '__REMOVED__';
-							$url_modified = true;
+					$redact_query = static function (array $params) use (&$redact_query, &$url_modified, $get_fields): array {
+						foreach ($params as $key => $value) {
+							if (is_string($key) && in_array(strtolower($key), $get_fields, true)) {
+								$params[$key] = '__REMOVED__';
+								$url_modified = true;
+							}
+							elseif (is_array($value)) {
+								$params[$key] = $redact_query($value);
+							}
 						}
-					}
+						return $params;
+					};
+					$url_params = $redact_query($url_params);
 					if ($url_modified) {
-						$url = "{$parsed_url['scheme']}://{$parsed_url['host']}";
-						if (!empty($parsed_url['port'])) {
-							$url .= ":{$parsed_url['port']}";
-						}
-						$url .= $parsed_url['path'] . $this->endpoint_param_separator . $this->build_parameters_query($url_params);
-						if (!empty($parsed_url['fragment'])) {
-							$url .= "#{$parsed_url['fragment']}";
-						}
+						$query = $this->build_parameters_query($url_params);
 					}
+				}
+			}
+			if ($url_modified) {
+				$url = isset($parsed_url['scheme']) ? "{$parsed_url['scheme']}://" : '';
+				if (isset($parsed_url['host'])) {
+					$url .= $parsed_url['host'];
+				}
+				if (!empty($parsed_url['port'])) {
+					$url .= ":{$parsed_url['port']}";
+				}
+				$url .= $parsed_url['path'] ?? '';
+				if ($query !== '') {
+					$url .= $this->endpoint_param_separator . $query;
+				}
+				if (!empty($parsed_url['fragment'])) {
+					$url .= "#{$parsed_url['fragment']}";
 				}
 			}
 		}
 		
-		// Sanitize request and response
-		if (!empty($this->strip_credentials['data'])) {
-			//TODO:
-			//	if $this->json && $this->strip_credentials['data']['request'], then json decode $this->last_request
-			//  if $this->json && $this->strip_credentials['data']['response'], then json decode $this->last_response
-			// Update the decoded arrays to strip data
-			// Re-encode the arrays.
-			// Pass these copies as stings to prepare_document
-			// Don't actually overwrite $this->last_request and $this->last_response
-			// Document how to pass the field list in strip_credentials()
-			/*
-			foreach($this->strip_credentials['data']['request'] as $element){
-				if(is_string($element)){
-					if(isset($last_request_array[$element])){
-						$last_request_array[$element] = '**REMOVED**';
-					}
-				}
-			}
-			foreach($this->strip_credentials['data']['response'] as $element){
-				if(is_string($element)){
-					if(isset($last_response_array[$element])){
-						$last_response_array[$element] = '**REMOVED**';
-					}
-				}
-			}
-			*/
-		}
+		// Sanitize request and response bodies
+		$request_data = self::redact_log_data($this->last_request, $this->strip_credentials['data'] ?? []);
+		$response_data = $log_response
+			? self::redact_log_data($this->last_response, $this->strip_credentials['data'] ?? [])
+			: 'Response Logging Disabled';
 		
 		$type = (!empty($this->last_graphql_type)) ? $this->last_graphql_type : $this->last_request_type;
 		
@@ -819,14 +934,14 @@ class Http
 				// Request
 				'type' => $type,
 				'url' => $url,
-				'data' => $this->last_request,
+				'data' => $request_data,
 				//TODO: Have proper type handling by setting in Http constructor
 				'format' => $this->json ? 'json' : 'xml',
 				'headers' => $request_headers,
 			],
 			'response' => [
 				// Response
-				'data' => $log_response ? $this->last_response : 'Response Logging Disabled',
+				'data' => $response_data,
 				'format' => $this->json ? 'json' : 'xml',
 				'headers' => $response_headers,
 				'http_code' => $this->last_http_code,

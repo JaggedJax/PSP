@@ -209,16 +209,18 @@ class Strings
 	 */
 	public static function safe_filename(string $filename): string
 	{
-		$replacements = [
-			' ' => '_',
-			'/' => '-',
-			'\r' => '',
-			'\n' => '',
-			'\\' => '',
-			'..' => ''
-		];
+		// Remove control characters (including NUL, CR and LF) so a filename cannot inject headers or terminate a path
+		$filename = preg_replace('/[\x00-\x1F\x7F]+/', '', $filename) ?? '';
+		$filename = str_replace([' ', '/', '\\'], ['_', '-', ''], $filename);
 		
-		return str_replace(array_keys($replacements), array_values($replacements), $filename);
+		// Remove traversal sequences in a loop so "...." cannot collapse into ".."
+		do {
+			$previous = $filename;
+			$filename = str_replace('..', '', $filename);
+		}
+		while ($filename !== $previous);
+		
+		return $filename;
 	}
 	
 	/**
@@ -323,17 +325,10 @@ class Strings
 	 */
 	public static function removeScriptTags(string $str, bool|int $escape_quotes = false): string
 	{
-		// Loop over this until no more changes are made to catch nested tags.
-		//TODO: Implement more robust solution
-		$cleaned = $str;
-		do {
-			$str = $cleaned;
-			$cleaned = preg_replace("/<[^>]*script[^>]*>/", "", $str);
-			$cleaned = preg_replace("/<[^>]*svg[^>]*>/", "", $cleaned);
-			$cleaned = preg_replace("/<[^>]*animate[^>]*>/", "", $cleaned);
-			$cleaned = preg_replace("/<[^>]*source[^>]*>/", "", $cleaned);
-		}
-		while ($cleaned != $str);
+		// Use the allow-list sanitizer instead of a regex blocklist, which misses case variants,
+		// event handlers, unsafe URL schemes and many other HTML tags. Skip it for plain text so
+		// comparisons like "2 < 3" are not mistaken for markup.
+		$cleaned = preg_match('/<[a-z!\/]/i', $str) ? Html::sanitize_html($str) : $str;
 		// Detect quotes and less than greater than which can escape out of the current html element
 		if (!empty($escape_quotes)) {
 			if ($escape_quotes === true) {

@@ -223,6 +223,19 @@ class Bootstrap
 		$globals = Globals::instance();
 		$globals->process_name = 'web';
 
+		// Secure session defaults: no JS access, Lax CSRF protection, reject attacker-chosen session IDs
+		if (session_status() === PHP_SESSION_NONE) {
+			ini_set('session.cookie_httponly', '1');
+			ini_set('session.cookie_samesite', 'Lax');
+			ini_set('session.use_strict_mode', '1');
+			$forwarded_proto = strtolower(trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0]));
+			$https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
+				|| (($_SERVER['SERVER_PORT'] ?? null) == 443)
+				|| $forwarded_proto === 'https';
+			if ($https) {
+				ini_set('session.cookie_secure', '1');
+			}
+		}
 		if (!empty($options['session_lifetime'])) {
 			ini_set('session.gc_maxlifetime', (string)(int)$options['session_lifetime']);
 			ini_set('session.cookie_lifetime', '0');

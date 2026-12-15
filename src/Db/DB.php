@@ -533,6 +533,22 @@ class DB
 		if ($this->replica) {
 			throw new \PDOException('Do not call insert() from a read replica');
 		}
+		if (!self::is_safe_table_name($table_name)) {
+			$this->log_mysql_error("Invalid table name: $table_name", 'INSERT');
+			return false;
+		}
+		foreach (array_keys($arr_parameters) as $key) {
+			if (is_string($key) && !self::is_safe_plain_identifier($key)) {
+				$this->log_mysql_error("Invalid column name: $key", "INSERT INTO $table_name");
+				return false;
+			}
+		}
+		foreach ($on_dup_update_key as $column) {
+			if (!is_string($column) || !self::is_safe_plain_identifier($column)) {
+				$this->log_mysql_error("Invalid column name: $column", "INSERT INTO $table_name");
+				return false;
+			}
+		}
 		
 		if (strpos($table_name, '.') === false) {
 			$table_name = "`$table_name`";
@@ -565,6 +581,12 @@ class DB
 			else {
 				//TODO: If inserting more than 50 rows, split into chunks of 50 and loop over each
 				$columns = array_keys($arr_parameters[0]);
+				foreach ($columns as $column) {
+					if (!is_string($column) || !self::is_safe_plain_identifier($column)) {
+						$this->log_mysql_error("Invalid column name: $column", "INSERT INTO $table_name");
+						return false;
+					}
+				}
 				$col_placeholder = implode('`,`', $columns);
 				
 				$row_placeholders = [];
@@ -637,6 +659,10 @@ class DB
 			throw new \PDOException('Do not call delete() from a read replica');
 		}
 		
+		if (!self::is_safe_table_name($table_name)) {
+			$this->log_mysql_error("Invalid table name: $table_name", "DELETE FROM $table_name");
+			return false;
+		}
 		if (!str_contains($table_name, '.')) {
 			$table_name = "`$table_name`";
 		}
@@ -647,6 +673,10 @@ class DB
 			$qry = "DELETE FROM $table_name WHERE ";
 			
 			foreach ($arr_where_parameters as $column_name => $value) {
+				if (!is_string($column_name) || !self::is_safe_identifier($column_name)) {
+					$this->log_mysql_error("Invalid column name: $column_name", $qry);
+					return false;
+				}
 				if (!is_array($value)) {
 					if ($value === ':NULL:') {
 						$conditionals[] = "$column_name IS NULL";
@@ -720,6 +750,14 @@ class DB
 		?array $raw_where = null
 	): mixed {
 		$intval = null;
+		if (!self::is_safe_table_name($table_name)) {
+			$this->log_mysql_error("Invalid table name: $table_name", "SELECT");
+			return null;
+		}
+		if (!self::is_safe_order_by($arr_order_by_parameters)) {
+			$this->log_mysql_error('Invalid ORDER BY clause', "SELECT FROM $table_name");
+			return null;
+		}
 		// build query and arr_parameters
 		$columns = '';
 		$count_rows = '';
@@ -778,6 +816,10 @@ class DB
 			$where_sql = '';
 			$where_and_kw = $where_and ? 'AND' : ' OR'; // Don't remove the space before OR. It's needed because of our bad code.
 			foreach ($arr_where_parameters as $column_name => $value) {
+				if (!is_string($column_name) || !self::is_safe_identifier($column_name)) {
+					$this->log_mysql_error("Invalid column name: $column_name", $qry);
+					return null;
+				}
 				if (!is_array($value)) {
 					if ($value === ':NULL:') {
 						$where_sql .= " $column_name IS NULL $where_and_kw";
@@ -840,12 +882,15 @@ class DB
 		}
 		if ($limit) {
 			if (is_array($limit)) {
-				$qry .= " LIMIT ".$limit[0].", ".$limit[1];
-				$intval = intval($limit[1]);
+				$offset = max(0, intval($limit[0] ?? 0));
+				$count = max(0, intval($limit[1] ?? 0));
+				$qry .= " LIMIT $offset, $count";
+				$intval = $count;
 			}
 			else {
-				$qry .= " LIMIT $limit";
-				$intval = intval($limit);
+				$count = max(0, intval($limit));
+				$qry .= " LIMIT $count";
+				$intval = $count;
 			}
 		}
 		
@@ -895,6 +940,10 @@ class DB
 			Log::error($this->error);
 			return false;
 		}
+		if (!self::is_safe_table_name($table_name)) {
+			$this->log_mysql_error("Invalid table name: $table_name", 'UPDATE');
+			return false;
+		}
 		
 		if (strpos($table_name, '.') === false) {
 			$table_name = "`$table_name`";
@@ -908,6 +957,10 @@ class DB
 		$arr_parameters = [];
 		
 		foreach ($arr_update_parameters as $update_column => $update_value) {
+			if (!is_string($update_column) || !self::is_safe_plain_identifier($update_column)) {
+				$this->log_mysql_error("Invalid column name: $update_column", $qry);
+				return false;
+			}
 			if ($update_value === null || $update_value === ':NULL:') {
 				$qry .= " `".$update_column."` = NULL,";
 			}
@@ -926,6 +979,10 @@ class DB
 		// Removes trailing comma
 		$qry = substr($qry, 0, -1)." WHERE";
 		foreach ($arr_where_parameters as $where_column => $where_value) {
+			if (!is_string($where_column) || !self::is_safe_identifier($where_column)) {
+				$this->log_mysql_error("Invalid column name: $where_column", $qry);
+				return false;
+			}
 			if (!is_array($where_value)) {
 				if ($where_value === ':NULL:') {
 					$qry .= " $where_column IS NULL $where_and";
@@ -1178,12 +1235,94 @@ class DB
 	 */
 	private static function is_read_query(string $query): bool
 	{
-		$query = ltrim($query, " \t\n\r(");
-		if (preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b/i', $query)) {
-			return true;
+		$normalized = ltrim($query, " \t\n\r(");
+		if (preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b/i', $normalized)) {
+			// SELECT ... INTO OUTFILE/DUMPFILE writes files on the server even though it starts with SELECT
+			return preg_match('/\bINTO\s+(OUTFILE|DUMPFILE)\b/i', self::strip_sql_comments($query)) !== 1;
 		}
 		// A WITH clause can also start an UPDATE or DELETE
-		return preg_match('/^WITH\b/i', $query) === 1 && preg_match('/\b(INSERT|UPDATE|DELETE|REPLACE)\b/i', $query) !== 1;
+		if (preg_match('/^WITH\b/i', $normalized) !== 1) {
+			return false;
+		}
+		$check = self::strip_sql_comments($query);
+		return preg_match('/\b(INSERT|UPDATE|DELETE|REPLACE)\b/i', $check) !== 1
+			&& preg_match('/\bINTO\s+(OUTFILE|DUMPFILE)\b/i', $check) !== 1;
+	}
+	
+	/**
+	 * Remove SQL comments for keyword checks while keeping the contents of MySQL executable comments
+	 * @param string $query
+	 * @return string
+	 */
+	private static function strip_sql_comments(string $query): string
+	{
+		// Executable comments (/*!50000 ... */) execute their contents, so keep the content
+		$query = preg_replace('/\/\*!\d*/', ' ', $query) ?? $query;
+		$query = preg_replace('/\/\*.*?\*\//s', ' ', $query) ?? $query;
+		return preg_replace('/--[^\r\n]*|\#[^\r\n]*/', ' ', $query) ?? $query;
+	}
+	
+	/**
+	 * Is this a safe SQL identifier (or qualified identifier), optionally wrapped in backticks?
+	 * @param string $identifier
+	 * @return bool
+	 */
+	public static function is_safe_identifier(string $identifier): bool
+	{
+		$part = '[A-Za-z_][A-Za-z0-9_]*';
+		$quoted = '`[A-Za-z_][A-Za-z0-9_]*`';
+		return preg_match('/^(?:' . $part . '|' . $quoted . ')(?:\.(?:' . $part . '|' . $quoted . '))?$/', $identifier) === 1;
+	}
+	
+	/**
+	 * Is this a safe unquoted identifier (used where the caller wraps it in backticks)?
+	 * @param string $identifier
+	 * @return bool
+	 */
+	public static function is_safe_plain_identifier(string $identifier): bool
+	{
+		return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $identifier) === 1;
+	}
+	
+	/**
+	 * Is this a safe table name? Allows plain schema.table as well as a single name
+	 * @param string $table_name
+	 * @return bool
+	 */
+	public static function is_safe_table_name(string $table_name): bool
+	{
+		$part = '[A-Za-z_][A-Za-z0-9_]*';
+		return preg_match('/^' . $part . '(?:\.' . $part . ')?$/', $table_name) === 1;
+	}
+	
+	/**
+	 * Validate an ORDER BY clause made of safe identifiers with optional ASC/DESC directions
+	 * @param string|string[] $order_by
+	 * @return bool
+	 */
+	public static function is_safe_order_by(array|string $order_by): bool
+	{
+		if (is_array($order_by)) {
+			$order_by = implode(',', $order_by);
+		}
+		$order_by = trim($order_by);
+		if ($order_by === '') {
+			return true;
+		}
+		foreach (explode(',', $order_by) as $clause) {
+			$parts = preg_split('/\s+/', trim($clause));
+			$parts = is_array($parts) ? $parts : [];
+			if (empty($parts) || !self::is_safe_identifier($parts[0])) {
+				return false;
+			}
+			if (count($parts) > 2) {
+				return false;
+			}
+			if (count($parts) === 2 && !in_array(strtoupper($parts[1]), ['ASC', 'DESC'], true)) {
+				return false;
+			}
+		}
+		return true;
 	}
 
 	/**

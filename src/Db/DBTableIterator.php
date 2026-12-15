@@ -44,6 +44,9 @@ class DBTableIterator implements Iterator
 	public function __construct(string $class_name, array $where, string $orderby, int $limit = 50, int $load_rules = DBTable::LOAD_DEFAULT)
 	{
 		// Setup cursor info based on orderby. Supports one or more comma-separated "field DIRECTION" clauses
+		if (!DB::is_safe_order_by($orderby)) {
+			throw new \InvalidArgumentException("Invalid orderby for $class_name: $orderby");
+		}
 		foreach (explode(',', $orderby) as $part) {
 			$part = trim($part);
 			if ($part === '') {
@@ -55,7 +58,11 @@ class DBTableIterator implements Iterator
 				continue;
 			}
 			[$field, $direction] = $pieces;
-			$this->cursor_fields[$field] = strtoupper($direction) === 'DESC' ? '<' : '>';
+			$direction = strtoupper($direction);
+			if (!in_array($direction, ['ASC', 'DESC'], true) || !DB::is_safe_identifier($field)) {
+				throw new \InvalidArgumentException("Invalid orderby for $class_name: $orderby");
+			}
+			$this->cursor_fields[$field] = $direction === 'DESC' ? '<' : '>';
 		}
 
 		// Make sure $where clause and $orderby don't conflict
