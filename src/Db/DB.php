@@ -538,13 +538,13 @@ class DB
 			return false;
 		}
 		foreach (array_keys($arr_parameters) as $key) {
-			if (is_string($key) && !self::is_safe_identifier($key)) {
+			if (is_string($key) && !self::is_safe_plain_identifier($key)) {
 				$this->log_mysql_error("Invalid column name: $key", "INSERT INTO $table_name");
 				return false;
 			}
 		}
 		foreach ($on_dup_update_key as $column) {
-			if (!is_string($column) || !self::is_safe_identifier($column)) {
+			if (!is_string($column) || !self::is_safe_plain_identifier($column)) {
 				$this->log_mysql_error("Invalid column name: $column", "INSERT INTO $table_name");
 				return false;
 			}
@@ -582,7 +582,7 @@ class DB
 				//TODO: If inserting more than 50 rows, split into chunks of 50 and loop over each
 				$columns = array_keys($arr_parameters[0]);
 				foreach ($columns as $column) {
-					if (!is_string($column) || !self::is_safe_identifier($column)) {
+					if (!is_string($column) || !self::is_safe_plain_identifier($column)) {
 						$this->log_mysql_error("Invalid column name: $column", "INSERT INTO $table_name");
 						return false;
 					}
@@ -957,7 +957,7 @@ class DB
 		$arr_parameters = [];
 		
 		foreach ($arr_update_parameters as $update_column => $update_value) {
-			if (!is_string($update_column) || !self::is_safe_identifier($update_column)) {
+			if (!is_string($update_column) || !self::is_safe_plain_identifier($update_column)) {
 				$this->log_mysql_error("Invalid column name: $update_column", $qry);
 				return false;
 			}
@@ -1235,15 +1235,31 @@ class DB
 	 */
 	private static function is_read_query(string $query): bool
 	{
-		$query = ltrim($query, " \t\n\r(");
-		if (preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b/i', $query)) {
+		$normalized = ltrim($query, " \t\n\r(");
+		if (preg_match('/^(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b/i', $normalized)) {
 			// SELECT ... INTO OUTFILE/DUMPFILE writes files on the server even though it starts with SELECT
-			return preg_match('/\bINTO\s+(OUTFILE|DUMPFILE)\b/i', $query) !== 1;
+			return preg_match('/\bINTO\s+(OUTFILE|DUMPFILE)\b/i', self::strip_sql_comments($query)) !== 1;
 		}
 		// A WITH clause can also start an UPDATE or DELETE
-		return preg_match('/^WITH\b/i', $query) === 1
-			&& preg_match('/\b(INSERT|UPDATE|DELETE|REPLACE)\b/i', $query) !== 1
-			&& preg_match('/\bINTO\s+(OUTFILE|DUMPFILE)\b/i', $query) !== 1;
+		if (preg_match('/^WITH\b/i', $normalized) !== 1) {
+			return false;
+		}
+		$check = self::strip_sql_comments($query);
+		return preg_match('/\b(INSERT|UPDATE|DELETE|REPLACE)\b/i', $check) !== 1
+			&& preg_match('/\bINTO\s+(OUTFILE|DUMPFILE)\b/i', $check) !== 1;
+	}
+	
+	/**
+	 * Remove SQL comments for keyword checks while keeping the contents of MySQL executable comments
+	 * @param string $query
+	 * @return string
+	 */
+	private static function strip_sql_comments(string $query): string
+	{
+		// Executable comments (/*!50000 ... */) execute their contents, so keep the content
+		$query = preg_replace('/\/\*!\d*/', ' ', $query) ?? $query;
+		$query = preg_replace('/\/\*.*?\*\//s', ' ', $query) ?? $query;
+		return preg_replace('/--[^\r\n]*|\#[^\r\n]*/', ' ', $query) ?? $query;
 	}
 	
 	/**
@@ -1259,15 +1275,24 @@ class DB
 	}
 	
 	/**
-	 * Is this a safe table name? Allows schema.table as well as a single name
+	 * Is this a safe unquoted identifier (used where the caller wraps it in backticks)?
+	 * @param string $identifier
+	 * @return bool
+	 */
+	public static function is_safe_plain_identifier(string $identifier): bool
+	{
+		return preg_match('/^[A-Za-z_][A-Za-z0-9_]*$/', $identifier) === 1;
+	}
+	
+	/**
+	 * Is this a safe table name? Allows plain schema.table as well as a single name
 	 * @param string $table_name
 	 * @return bool
 	 */
 	public static function is_safe_table_name(string $table_name): bool
 	{
 		$part = '[A-Za-z_][A-Za-z0-9_]*';
-		$quoted = '`[A-Za-z_][A-Za-z0-9_]*`';
-		return preg_match('/^(?:' . $part . '|' . $quoted . ')(?:\.(?:' . $part . '|' . $quoted . '))?$/', $table_name) === 1;
+		return preg_match('/^' . $part . '(?:\.' . $part . ')?$/', $table_name) === 1;
 	}
 	
 	/**

@@ -228,8 +228,10 @@ class Bootstrap
 			ini_set('session.cookie_httponly', '1');
 			ini_set('session.cookie_samesite', 'Lax');
 			ini_set('session.use_strict_mode', '1');
+			$forwarded_proto = strtolower(trim(explode(',', (string)($_SERVER['HTTP_X_FORWARDED_PROTO'] ?? ''))[0]));
 			$https = (!empty($_SERVER['HTTPS']) && strtolower((string)$_SERVER['HTTPS']) !== 'off')
-				|| in_array($globals->environment, ['prod', 'stage'], true);
+				|| (($_SERVER['SERVER_PORT'] ?? null) == 443)
+				|| $forwarded_proto === 'https';
 			if ($https) {
 				ini_set('session.cookie_secure', '1');
 			}

@@ -766,10 +766,11 @@ class Scheduler
 			Log::info("Scheduler::access_branch called with no branch name");
 			return false;
 		}
-		// Branch names become a directory under branch/branches; reject traversal and unsafe characters
+		// Branch names become one directory under branch/branches; reject traversal, slashes and option-like names
+		// (launchJob() only extracts the path segment directly after "branches")
 		if (str_contains($branch_name, '..') || str_contains($branch_name, '\\')
 			|| str_contains($branch_name, "\0") || str_starts_with($branch_name, '/')
-			|| !preg_match('/^[A-Za-z0-9._\/-]+$/', $branch_name)
+			|| !preg_match('/^[A-Za-z0-9_][A-Za-z0-9._-]*$/', $branch_name)
 		) {
 			Log::warning("Scheduler::access_branch rejecting unsafe branch name: $branch_name");
 			return false;

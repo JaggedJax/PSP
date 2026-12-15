@@ -776,6 +776,10 @@ class Http
 		
 		$decoded = json_decode($data, true);
 		if (json_last_error() === JSON_ERROR_NONE && is_array($decoded)) {
+			// Preserve the original body verbatim when no configured field is present
+			if (!self::array_has_redacted_fields($decoded, $secret_fields)) {
+				return $data;
+			}
 			$redacted = self::redact_array_fields($decoded, $secret_fields);
 			$encoded = json_encode($redacted);
 			return $encoded !== false ? $encoded : '**REMOVED**';

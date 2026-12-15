@@ -25,6 +25,12 @@ class HttpGraphObj
 	public function __construct(string $type, string $name, Log $log)
 	{
 		$this->type = strtolower($type);
+		if (!in_array($this->type, ['query', 'mutation', 'subscription'], true)) {
+			throw new \InvalidArgumentException('GraphQL operation type must be query, mutation or subscription');
+		}
+		if ($name !== '' && !self::is_valid_identifier($name)) {
+			throw new \InvalidArgumentException('GraphQL operation name must be a valid identifier');
+		}
 		$this->name = $name;
 		$this->log = $log;
 		
@@ -47,7 +53,7 @@ class HttpGraphObj
 	{
 		$name = self::sanitize_identifier($name);
 		$target_field = self::sanitize_identifier($target_field);
-		if ($name === '' || $target_field === '') {
+		if (!self::is_valid_identifier($name) || !self::is_valid_identifier($target_field)) {
 			throw new \InvalidArgumentException('GraphQL fragment name and target field must be valid identifiers');
 		}
 		$str = "fragment $name on $target_field { ";
@@ -133,6 +139,10 @@ class HttpGraphObj
 	 */
 	public function add_variable(string $key, string $type, string $val): void
 	{
+		$key = self::sanitize_identifier($key);
+		if (!self::is_valid_identifier($key)) {
+			throw new \InvalidArgumentException('GraphQL variable name must be a valid identifier');
+		}
 		$this->variables[$key] = [$type, $val];
 	}
 	
@@ -143,7 +153,13 @@ class HttpGraphObj
 	 */
 	public function add_variables(array $variables)
 	{
-		$this->variables = array_merge($this->variables, $variables);
+		foreach ($variables as $key => $variable) {
+			$key = self::sanitize_identifier((string)$key);
+			if (!self::is_valid_identifier($key)) {
+				throw new \InvalidArgumentException('GraphQL variable name must be a valid identifier');
+			}
+			$this->variables[$key] = $variable;
+		}
 	}
 	
 	/**
@@ -218,7 +234,7 @@ class HttpGraphObj
 	{
 		$ret = "";
 		$object_name = self::sanitize_identifier($object_name);
-		if ($object_name === '') {
+		if (!self::is_valid_identifier($object_name)) {
 			throw new \InvalidArgumentException('GraphQL field name must be a valid identifier');
 		}
 		
@@ -334,6 +350,14 @@ class HttpGraphObj
 		return preg_replace('/[^_0-9A-Za-z]/', '', $str) ?? '';
 	}
 	
+	/**
+	 * Is this a valid GraphQL name?
+	 */
+	private static function is_valid_identifier(string $str): bool
+	{
+		return preg_match('/^[_A-Za-z][_0-9A-Za-z]*$/', $str) === 1;
+	}
+	
 	public static function validate_value(string $val): string
 	{
 		// Remove escape characters, including actual CR/LF control characters
@@ -342,8 +366,8 @@ class HttpGraphObj
 		// Normalize spaces
 		$val = preg_replace('/\s+/', ' ', $val) ?? '';
 		
-		// Filter for acceptable characters (allow Arabic characters too)
-		$val = preg_replace('/[^A-Za-z0-9\- :.+=()#|"\p{Arabic}]/u', '', $val) ?? '';
+		// Filter for acceptable characters (allow Arabic characters, quotes and $ for variable references)
+		$val = preg_replace('/[^A-Za-z0-9\- :.+=()#|"$\p{Arabic}]/u', '', $val) ?? '';
 		
 		// Escape double quotes so a value cannot close the GraphQL string
 		return str_replace('"', '\"', $val);
