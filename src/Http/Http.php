@@ -909,7 +909,9 @@ class Http
 		self::install_local_guard(
 			$this->ch,
 			fn () => $this->allow_local,
-			function (string $ip) { $this->blocked_ip = $ip; }
+			function (string $ip) {
+				$this->blocked_ip = $ip;
+			}
 		);
 	}
 	
@@ -1279,7 +1281,9 @@ class Http
 		curl_setopt($ch, CURLOPT_PROTOCOLS_STR, $protocols);
 		curl_setopt($ch, CURLOPT_REDIR_PROTOCOLS_STR, $protocols);
 		$blocked_ip = null;
-		self::install_local_guard($ch, fn () => $allow_local, function (string $ip) use (&$blocked_ip) { $blocked_ip = $ip; });
+		self::install_local_guard($ch, fn () => $allow_local, function (string $ip) use (&$blocked_ip) {
+			$blocked_ip = $ip;
+		});
 		// Ensure a long curl timeout for large files
 		curl_setopt($ch, CURLOPT_TIMEOUT, 600);
 		curl_setopt($ch, CURLOPT_USERAGENT, self::user_agent());
