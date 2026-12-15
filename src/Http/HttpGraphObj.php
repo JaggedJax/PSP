@@ -45,6 +45,11 @@ class HttpGraphObj
 	 */
 	public function add_fragment(string $name, string|array $fragment, string $target_field, string $type = 'return_fields'): void
 	{
+		$name = self::sanitize_identifier($name);
+		$target_field = self::sanitize_identifier($target_field);
+		if ($name === '' || $target_field === '') {
+			throw new \InvalidArgumentException('GraphQL fragment name and target field must be valid identifiers');
+		}
 		$str = "fragment $name on $target_field { ";
 		
 		if ($type == 'args') {
@@ -212,9 +217,17 @@ class HttpGraphObj
 	private function build_query_object(string $object_name, array $args, array|string $return_fields, string $alias = ''): string
 	{
 		$ret = "";
+		$object_name = self::sanitize_identifier($object_name);
+		if ($object_name === '') {
+			throw new \InvalidArgumentException('GraphQL field name must be a valid identifier');
+		}
 		
 		if (!empty($alias)) {
-			$ret .= $this->validate_alias($alias) . ":";
+			$alias = $this->validate_alias($alias);
+			if ($alias === '') {
+				throw new \InvalidArgumentException('GraphQL alias must be a valid identifier');
+			}
+			$ret .= $alias . ":";
 		}
 		
 		$ret .= $object_name . "(" . $this->build_arguments($args) . ")";
@@ -262,7 +275,11 @@ class HttpGraphObj
 				$query .= "(";
 				
 				foreach ($this->variables as $key => $arr) {
-					$query .= '$' . "$key: $arr[0] ";
+					$key = self::sanitize_identifier((string)$key);
+					$type = preg_replace('/[^A-Za-z0-9_\[\]!]/', '', (string)($arr[0] ?? ''));
+					if ($key !== '' && $type !== '') {
+						$query .= '$' . "$key: $type ";
+					}
 				}
 				
 				$query .= ") ";
@@ -304,23 +321,32 @@ class HttpGraphObj
 	
 	public static function validate_alias(string $str)
 	{
+		$str = self::sanitize_identifier($str);
 		// Aliases cannot be purely numerical
-		return preg_match('/^\d/', $str) === 1 ? "_$str" : $str;
+		return $str !== '' && preg_match('/^\d/', $str) === 1 ? "_$str" : $str;
+	}
+	
+	/**
+	 * Keep only characters that can appear in a GraphQL name
+	 */
+	private static function sanitize_identifier(string $str): string
+	{
+		return preg_replace('/[^_0-9A-Za-z]/', '', $str) ?? '';
 	}
 	
 	public static function validate_value(string $val): string
 	{
-		// Remove escape characters
-		$val = str_replace(['\r', '\n', '\\'], "", $val);
+		// Remove escape characters, including actual CR/LF control characters
+		$val = str_replace(["\r", "\n", '\r', '\n', '\\'], '', $val);
 		
 		// Normalize spaces
-		$val = preg_replace('/\s+/', ' ', $val);
+		$val = preg_replace('/\s+/', ' ', $val) ?? '';
 		
-		// Filter for acceptable characters
-		$val = preg_replace('/[^A-Za-z0-9\- :.+=()#|]\p{Arabic}/', "", $val);
+		// Filter for acceptable characters (allow Arabic characters too)
+		$val = preg_replace('/[^A-Za-z0-9\- :.+=()#|"\p{Arabic}]/u', '', $val) ?? '';
 		
-		// Escape double quotes only
-		return preg_replace('/"/', '\"', $val);
+		// Escape double quotes so a value cannot close the GraphQL string
+		return str_replace('"', '\"', $val);
 	}
 	
 	public static function validate_template(string $str): string
@@ -347,13 +373,27 @@ class HttpGraphObj
 	 */
 	private function read_template(string $template_name, string $path_override = ""): ?string
 	{
+		// Only allow a single template file name in the template directory (no path traversal)
+		if ($template_name === '' || str_contains($template_name, '..')
+			|| !preg_match('/^[A-Za-z0-9._-]+$/', $template_name)
+		) {
+			$this->log->error('Invalid GraphQL template name: '.$template_name);
+			return null;
+		}
+		
 		// Caching makes the world go round! Also filesystems are slow
 		if (isset($this->template_lib[$template_name])) {
 			return $this->template_lib[$template_name];
 		}
 		
 		$path = empty($path_override) ? $this->library_path : $path_override;
-		$template = file_get_contents($path . DIRECTORY_SEPARATOR . "$template_name.gql");
+		$template_path = $path . DIRECTORY_SEPARATOR . "$template_name.gql";
+		if (!is_file($template_path) || !is_readable($template_path)) {
+			$this->log->error("Failed to open up template: $template_name. Path: "
+				. (empty($path_override) ? $this->library_path : $path_override));
+			return null;
+		}
+		$template = file_get_contents($template_path);
 		
 		if (empty($template)) {
 			$this->log->error("Failed to open up template: $template_name. Path: "

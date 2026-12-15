@@ -762,8 +762,16 @@ class Scheduler
 	 */
 	public static function access_branch($branch_name)
 	{
-		if (empty($branch_name)) {
+		if (!is_string($branch_name) || $branch_name === '') {
 			Log::info("Scheduler::access_branch called with no branch name");
+			return false;
+		}
+		// Branch names become a directory under branch/branches; reject traversal and unsafe characters
+		if (str_contains($branch_name, '..') || str_contains($branch_name, '\\')
+			|| str_contains($branch_name, "\0") || str_starts_with($branch_name, '/')
+			|| !preg_match('/^[A-Za-z0-9._\/-]+$/', $branch_name)
+		) {
+			Log::warning("Scheduler::access_branch rejecting unsafe branch name: $branch_name");
 			return false;
 		}
 
@@ -796,11 +804,11 @@ class Scheduler
 
 		if (!is_dir($base_dir)) {
 			// Checkout branch from Git
-			mkdir($base_dir, 0777, true);
+			mkdir($base_dir, 0775, true);
 			
-			// If this command breaks, check SELinux
+			// If this command breaks, check SELinux. Do not disable SSH host key verification
 			$git_result = self::ushell_exec('whoami; cd ' . escapeshellarg($base_dir)
-				. '; git clone -c core.sshCommand="ssh -vvv -o \\"StrictHostKeyChecking no\\"" -b '
+				. '; git clone -b '
 				. escapeshellarg($branch_name) . ' --depth 1 --single-branch ' . escapeshellarg($repo) . ' . 2>&1');
 			// Other Option: git init;  git fetch url-to-repo branchname:refs/remotes/origin/branchname
 
@@ -824,8 +832,7 @@ class Scheduler
 			Log::info("Checking out feature branch: $branch_name result", [$composer_result]);
 
 			// Set Permissions
-			self::ushell_exec('cd ' . escapeshellarg($base_dir) . '; chmod -R 666 *');
-			self::ushell_exec('cd ' . escapeshellarg($base_dir) . '; find . -type d -exec chmod 777 {} \;');
+			self::ushell_exec('cd ' . escapeshellarg($base_dir) . '; chmod -R u+rwX,go+rX,go-w .');
 		}
 		
 		Log::info("Updating feature branch: $branch_name");
@@ -1178,8 +1185,10 @@ class Scheduler
 		}
 		
 		if ($rate_limit) {
-			$limit_name = "one_time_job_{$parameters['user_id']}";
-			if (RateLimiter::allow($limit_name, 3, null, 2)) {
+			$user_id = isset($parameters['user_id']) ? (string)$parameters['user_id'] : '';
+			$limit_name = "one_time_job_{$user_id}";
+			// Key per user when known so changing IP does not reset the limit
+			if (!RateLimiter::allow($limit_name, 3, $user_id !== '' ? $user_id : null, 2)) {
 				return false;
 			}
 		}
