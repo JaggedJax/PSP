@@ -85,6 +85,10 @@ class Http
 	private $ch;
 	private Log $log;
 	
+	/** When false (default), connections to loopback, private, link-local and reserved IPs are refused (SSRF protection) */
+	private bool $allow_local = false;
+	private ?string $blocked_ip = null; // Set by the connection guard when it refuses an address
+	
 	/**
 	 * Initialize curl object. Keep this around. No need to re-initialize all the time<br>
 	 * Default curl params:<br>
@@ -103,9 +107,11 @@ class Http
 	 * @param Log $log
 	 * @param array $global_curl_params Array of curl params to set. DO NOT PASS IN CURLOPT_HTTPHEADER! Key value pair eg: array(CURLOPT_XXXX => array('Content-Type: application/json'))
 	 * @param boolean $json When true, calls will expect an array to convert to JSON. When false, calls will expect a SimpleXML object
+	 * @param boolean $allow_local SSRF protection. By default connections to local/private/reserved IPs (127.0.0.0/8, 10/8, 192.168/16, 169.254/16, ::1, fc00::/7 etc) are refused, including after DNS resolution and redirects. Pass true to allow them
 	 */
-	public function __construct(string $base_url, ?Log $log = null, array $global_curl_params = [], bool $json = true)
+	public function __construct(string $base_url, ?Log $log = null, array $global_curl_params = [], bool $json = true, bool $allow_local = false)
 	{
+		$this->allow_local = $allow_local;
 		$this->log = $log ?? Log::getInstance();
 		$this->json = $json;
 		$this->base_url = trim($base_url);
@@ -269,6 +275,84 @@ class Http
 	public function get_request_headers()
 	{
 		return $this->last_headers_sent;
+	}
+	
+	/**
+	 * Allow or refuse connections to local/private/reserved IP addresses. Refused by default to prevent SSRF.
+	 * @param bool $allow_local True to allow local access
+	 */
+	public function set_allow_local(bool $allow_local): void
+	{
+		$this->allow_local = $allow_local;
+	}
+	
+	/**
+	 * Is this IP address loopback, private, link-local, carrier-grade NAT, or otherwise reserved (not publicly routable)?
+	 * IPv4-mapped IPv6 addresses are judged by the IPv4 address inside. Anything that is not a valid IP returns true.
+	 * @param string $ip
+	 * @return bool
+	 */
+	public static function is_local_ip(string $ip): bool
+	{
+		$ip = trim($ip, '[]');
+		$bin = inet_pton($ip);
+		if ($bin === false) {
+			return true;
+		}
+		
+		if (strlen($bin) === 16) {
+			// IPv6 forms that embed an IPv4 address are judged by the embedded address
+			$embedded = null;
+			if (str_starts_with($bin, str_repeat("\0", 10) . "\xff\xff")) {
+				$embedded = substr($bin, 12); // ::ffff:a.b.c.d (IPv4-mapped)
+			}
+			elseif (str_starts_with($bin, str_repeat("\0", 12))) {
+				return true; // ::/96 IPv4-compatible, ::, ::1
+			}
+			elseif (str_starts_with($bin, str_repeat("\0", 8) . "\xff\xff\0\0")) {
+				$embedded = substr($bin, 12); // ::ffff:0:a.b.c.d (SIIT)
+			}
+			elseif (str_starts_with($bin, "\x00\x64\xff\x9b")) {
+				return true; // 64:ff9b::/96 and 64:ff9b:1::/48 NAT64
+			}
+			elseif (str_starts_with($bin, "\x20\x02") || str_starts_with($bin, "\x20\x01\x00\x00")) {
+				return true; // 2002::/16 6to4, 2001::/32 Teredo
+			}
+			elseif ((ord($bin[0]) === 0xfe) && (ord($bin[1]) & 0xc0) !== 0) {
+				return true; // fe80::/10 link-local, fec0::/10 site-local
+			}
+			if ($embedded === null) {
+				return !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE);
+			}
+			$ip = inet_ntop($embedded);
+		}
+		
+		if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_NO_PRIV_RANGE | FILTER_FLAG_NO_RES_RANGE)) {
+			return true;
+		}
+		$long = ip2long($ip);
+		// Not covered by the flags above: 100.64/10 carrier-grade NAT, 192.0.0.0/24 IETF protocol, 198.18/15 benchmarking
+		return ($long & 0xFFC00000) === 0x64400000
+			|| ($long & 0xFFFFFF00) === 0xC0000000
+			|| ($long & 0xFFFE0000) === 0xC6120000;
+	}
+	
+	/**
+	 * Install the connection guard on a curl handle. Called by curl for every new connection with the IP it is
+	 * about to use - after DNS resolution and for every redirect hop, so DNS rebinding can't bypass it.
+	 * @param \CurlHandle $ch
+	 * @param callable $allow_local Returns true when local access is permitted
+	 * @param callable $on_block Called with the refused IP
+	 */
+	private static function install_local_guard(\CurlHandle $ch, callable $allow_local, callable $on_block): void
+	{
+		curl_setopt($ch, CURLOPT_PREREQFUNCTION, static function ($ch, string $dest_ip) use ($allow_local, $on_block): int {
+			if (!$allow_local() && self::is_local_ip($dest_ip)) {
+				$on_block($dest_ip);
+				return CURL_PREREQFUNC_ABORT;
+			}
+			return CURL_PREREQFUNC_OK;
+		});
 	}
 	
 	/**
@@ -805,6 +889,11 @@ class Http
 		}
 		$this->current_url = null;
 		$this->ch = curl_init();
+		self::install_local_guard(
+			$this->ch,
+			fn () => $this->allow_local,
+			function (string $ip) { $this->blocked_ip = $ip; }
+		);
 	}
 	
 	/**
@@ -872,6 +961,7 @@ class Http
 			$this->last_request = $this->last_headers_sent =
 			$this->last_response = $this->last_curl_error =
 			$this->last_http_code = $this->last_log_id = null;
+			$this->blocked_ip = null;
 			$this->startTime = microtime(true);
 			
 			$num_retries--;
@@ -1060,6 +1150,13 @@ class Http
 	private function post_call($log_response, $request_type)
 	{
 		$this->last_curl_error = curl_error($this->ch);
+		if ($this->blocked_ip !== null) {
+			$message = "Blocked request to local address {$this->blocked_ip}. Local access is disabled (see allow_local)";
+			$this->last_curl_error = $message;
+			$this->last_http_code = 0;
+			// Not retryable - the answer will be the same. Logged once by make_curl_call()
+			throw new HttpException($message, 0, null, null, null, false);
+		}
 		$this->last_http_code = $http_status = curl_getinfo($this->ch, CURLINFO_RESPONSE_CODE);
 		
 		if (!empty($this->last_curl_error) || $http_status === 0 ||
@@ -1147,10 +1244,11 @@ class Http
 	 * @param string $local_file Full File path. File need not exist yet
 	 * @param array $headers Optional headers to pass
 	 * @param int $num_retries Number of times to re-attempt on failure
+	 * @param bool $allow_local Allow downloading from local/private/reserved IPs. Refused by default to prevent SSRF
 	 * @throws HttpException
 	 * @return void
 	 */
-	public static function download_file(string $url, string $local_file, array $headers = [], int $num_retries = 1): void
+	public static function download_file(string $url, string $local_file, array $headers = [], int $num_retries = 1, bool $allow_local = false): void
 	{
 		// Open local file
 		$fh = fopen($local_file, 'w+');
@@ -1160,6 +1258,8 @@ class Http
 		
 		// Set remote URL
 		$ch = curl_init($url);
+		$blocked_ip = null;
+		self::install_local_guard($ch, fn () => $allow_local, function (string $ip) use (&$blocked_ip) { $blocked_ip = $ip; });
 		// Ensure a long curl timeout for large files
 		curl_setopt($ch, CURLOPT_TIMEOUT, 600);
 		curl_setopt($ch, CURLOPT_USERAGENT, self::user_agent());
@@ -1175,12 +1275,17 @@ class Http
 		
 		fclose($fh);
 		
+		if ($blocked_ip !== null) {
+			@unlink($local_file);
+			throw new HttpException("Blocked download from local address $blocked_ip. Local access is disabled (see allow_local)", 0, null, null, null, false);
+		}
+		
 		// Check for errors
 		if (empty($http_status) || !empty($error) || $http_status >= 400) {
 			$num_retries--;
 			if ($num_retries >= 0) {
 				delay(10);
-				self::download_file($url, $local_file, $headers, $num_retries);
+				self::download_file($url, $local_file, $headers, $num_retries, $allow_local);
 				return;
 			}
 			else {
@@ -1196,7 +1301,7 @@ class Http
 			Log::warning("EMPTY FILE ($http_status): $url");
 			if ($num_retries >= 0) {
 				delay(10);
-				self::download_file($url, $local_file, $headers, $num_retries);
+				self::download_file($url, $local_file, $headers, $num_retries, $allow_local);
 				return;
 			}
 		}

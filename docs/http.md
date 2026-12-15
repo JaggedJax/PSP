@@ -11,6 +11,8 @@ The PSP HTTP client (`PSP\Http\Http`) is an enterprise-grade cURL wrapper design
 - **Safe by Default**: Automatically strips sensitive headers (such as `Authorization`) and data fields before writing requests to Monolog logs.
 - **Standardized User-Agent**: Generates a professional User-Agent header (e.g. `MyApp/1.0 (+https://example.com)`) based on `Config::get('psp')` settings to avoid generic bot-blocking.
 
+- **SSRF Protection**: Connections to loopback, private, link-local and reserved IP addresses are refused by default. See [Local Access](#local-access-ssrf-protection).
+
 ---
 
 ## Basic Usage
@@ -51,6 +53,26 @@ $patched = $http->patch('customers/cus_123', [], ['metadata' => ['plan' => 'pro'
 // DELETE request
 $deleted = $http->delete('customers/cus_123');
 ```
+
+---
+
+## Local Access (SSRF Protection)
+
+`Http` refuses to connect to local addresses (`127.0.0.0/8`, `10/8`, `172.16/12`, `192.168/16`, `169.254/16` including cloud metadata endpoints, `100.64/10`, `::1`, `fc00::/7`, `fe80::/10`, IPv4-mapped IPv6, etc). The check runs on the IP curl is actually about to connect to, so hostnames that resolve to a local IP, DNS rebinding and redirects to local addresses are all blocked. A blocked call throws a non-retryable `HttpException`.
+
+To talk to a local service on purpose, opt in:
+
+```php
+$http = new Http('http://localhost:8080/', allow_local: true);
+// or later
+$http->set_allow_local(true);
+
+Http::download_file($url, $path, allow_local: true);
+```
+
+Limits: curl calls the guard once it has opened the connection, so the request is stopped before any data is sent, but a TCP connect to an internal port can still happen and its timing may leak. With a proxy (`CURLOPT_PROXY`, `http_proxy`) curl connects to the proxy's IP, so the guard doesn't see the target. Validate user-supplied hostnames separately if either matters.
+
+Only enable this for URLs you control. Never for URLs derived from user input.
 
 ---
 

@@ -76,4 +76,57 @@ class HttpTest extends TestCase
 		], $headers);
 	}
 
+
+	/**
+	 * @return array<string, array{string, bool}>
+	 */
+	public static function localIpProvider(): array
+	{
+		return [
+			'loopback' => ['127.0.0.1', true],
+			'loopback range' => ['127.5.5.5', true],
+			'10/8' => ['10.1.2.3', true],
+			'172.16/12' => ['172.20.0.1', true],
+			'192.168/16' => ['192.168.1.1', true],
+			'metadata' => ['169.254.169.254', true],
+			'cgnat' => ['100.64.0.1', true],
+			'unspecified' => ['0.0.0.0', true],
+			'ipv6 loopback' => ['::1', true],
+			'ipv6 unspecified' => ['::', true],
+			'ipv6 ula' => ['fd00::1', true],
+			'ipv6 link local' => ['fe80::1', true],
+			'mapped loopback' => ['::ffff:127.0.0.1', true],
+			'mapped loopback hex' => ['::ffff:7f00:1', true],
+			'nat64 metadata' => ['64:ff9b::a9fe:a9fe', true],
+			'6to4 loopback' => ['2002:7f00:1::1', true],
+			'ipv4 compatible' => ['::7f00:1', true],
+			'siit' => ['::ffff:0:7f00:1', true],
+			'ietf protocol' => ['192.0.0.1', true],
+			'benchmarking' => ['198.18.0.1', true],
+			'site local' => ['fec0::1', true],
+			'invalid' => ['not-an-ip', true],
+			'public v4' => ['8.8.8.8', false],
+			'public v6' => ['2606:4700:4700::1111', false],
+			'mapped public' => ['::ffff:8.8.8.8', false],
+			'just outside cgnat' => ['100.128.0.1', false],
+		];
+	}
+
+	#[\PHPUnit\Framework\Attributes\DataProvider('localIpProvider')]
+	public function testIsLocalIp(string $ip, bool $expected): void
+	{
+		$this->assertSame($expected, Http::is_local_ip($ip));
+	}
+
+	public function testLocalAccessIsRefusedByDefault(): void
+	{
+		$property = new \ReflectionProperty(Http::class, 'allow_local');
+
+		$this->assertFalse($property->getValue(new Http('https://example.com')));
+		$this->assertTrue($property->getValue(new Http('https://example.com', allow_local: true)));
+
+		$http = new Http('https://example.com');
+		$http->set_allow_local(true);
+		$this->assertTrue($property->getValue($http));
+	}
 }
